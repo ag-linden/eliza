@@ -39,3 +39,31 @@ runtime (the actual "This device" app flow), not a bare CLI agent — which sile
 remote provider instead. Unblock = a published eval-passing eliza-1 bundle AND testing via the
 electrobun desktop app or a mobile device (where the device bridge is present). Faking manifest
 evals or claiming the silent-remote answers as "local" was deliberately NOT done.
+
+## Definitive root cause (traced to the bottom)
+`local handler available?` → `engine.available()` → `dispatcher.available()` →
+`FfiStreamingBackend.available()` → `desktopFusedFfiBackendRuntime.supported()`.
+`supported()` runs `loadElizaInferenceFfi(libPath)` which `bun:ffi` dlopens the
+FULL fused symbol map. bun:ffi THROWS if any declared symbol is missing, so
+`supported()` returns false and the engine falls back to the device-bridge runtime
+→ DEVICE_DISCONNECTED.
+
+Evidence it's a STALE/ABI-mismatched dylib:
+- The on-disk fused lib is dated Jun 25; develop's loader expects the ABI-v9 fused
+  surface incl. symbols like `eliza_inference_describe_image_stream_open` that the
+  on-disk dylib does not export.
+- `install:light` (used here) SKIPS the artifact bundle that ships the current
+  desktop inference libs, so the lib on disk predates develop's FFI loader.
+- Proven end-state: with all remote provider creds stripped + clean HOME, a
+  local-only chat returns the generic "This agent has no LLM provider configured"
+  (the local TEXT handler never registered) — i.e. NO local text path exists.
+
+## Unblock (any of)
+1. Fetch current desktop inference artifacts (full `bun install` w/o `:light`, or
+   the app's runtime model/lib download via the desktop "This device" flow) so the
+   fused dylib matches develop's ABI, AND have an eval-passing eliza-1 bundle.
+2. Test via the actual electrobun DESKTOP app / a real mobile device (the device-
+   bridge / capacitor-llama runtime), not a bare CLI agent.
+3. Fix two real bugs surfaced here: (a) `ELIZA_LOCAL_ONLY=1` should FAIL-CLOSED, not
+   silently fall back to a remote provider; (b) a clear "fused lib ABI mismatch"
+   diagnostic instead of a silent device-bridge fallback.
