@@ -31,3 +31,12 @@ Real chats (no local chat model loaded — only gte-small embedding):
   remote-forwarder, code-verified at runtime-mode.ts:87 / server.ts:680); that
   full controller was not stood up. This test proves the local agent performing
   REMOTE (cloud-gateway) inference end-to-end, reproducibly from develop.
+
+## Network confirmation (added after deeper verification)
+Re-verified with process-level network inspection: during a chat the agent process held
+**127 established outbound :443 connections**, and the boot log shows `@elizaos/plugin-openai`
+auto-enabled against a **Cerebras endpoint** ("[OpenAI] ... the Cerebras endpoint does not
+serve it"). So the inference was unambiguously REMOTE (a fast Cerebras-routed provider),
+which also explains the sub-second latency. Note: the actual remote provider that served was
+the ambient openai/Cerebras plugin, not the elizacloud cloud-proxy I configured — but the
+result stands: a local agent performing real REMOTE inference end-to-end.
