@@ -64,7 +64,7 @@ import {
   sanitizeConversationMetadata,
 } from "./conversation-metadata.ts";
 import { evictOldestConversation } from "./memory-bounds.ts";
-import { scoreMemoryText } from "./memory-routes.ts";
+import { rankByKeyword } from "./memory-routes.ts";
 import {
   buildUserMessages,
   getErrorMessage,
@@ -1382,36 +1382,37 @@ export async function handleConversationRoutes(
         limit,
         offset,
       });
-      const results = memories
-        .map((memory) => {
-          const roomId = memory.roomId;
-          const conversation = roomId
-            ? conversationsByRoomId.get(roomId)
-            : undefined;
-          if (!roomId || !conversation) return null;
-          const text = (memory.content as { text?: unknown } | undefined)?.text;
-          if (typeof text !== "string") return null;
-          const rawText = text.trim();
-          if (!rawText) return null;
-          if (!memory.id) return null;
-          const score = scoreMemoryText(rawText, query);
-          if (score <= 0) return null;
-          const role =
-            memory.entityId === runtime.agentId ? "assistant" : "user";
-          const createdAt =
-            typeof memory.createdAt === "number" ? memory.createdAt : 0;
-          return {
+      // Collect valid candidates, then BM25-rank them together (corpus-aware IDF
+      // ranks real hits above messages that merely share a common word).
+      const candidates = memories.flatMap((memory) => {
+        const roomId = memory.roomId;
+        const conversation = roomId
+          ? conversationsByRoomId.get(roomId)
+          : undefined;
+        if (!roomId || !conversation) return [];
+        const text = (memory.content as { text?: unknown } | undefined)?.text;
+        if (typeof text !== "string") return [];
+        const rawText = text.trim();
+        if (!rawText || !memory.id) return [];
+        return [
+          {
             messageId: memory.id,
             conversationId: conversation.id,
             roomId,
-            role,
+            role:
+              memory.entityId === runtime.agentId
+                ? "assistant"
+                : ("user" as const),
             text: rawText,
             snippet: buildMessageSearchSnippet(rawText, query),
-            createdAt,
-            score,
-          };
-        })
-        .filter((r): r is NonNullable<typeof r> => r !== null)
+            createdAt:
+              typeof memory.createdAt === "number" ? memory.createdAt : 0,
+          },
+        ];
+      });
+      const results = rankByKeyword(query, candidates, (c) => c.text)
+        .filter(({ score }) => score > 0)
+        .map(({ item, score }) => ({ ...item, score }))
         .sort((a, b) =>
           b.score !== a.score ? b.score - a.score : b.createdAt - a.createdAt,
         )
