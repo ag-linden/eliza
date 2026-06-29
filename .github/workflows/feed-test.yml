@@ -75,20 +75,31 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
 
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+      # Install the REPO ROOT first so Bun links the root-owned @elizaos/* packages
+      # and the feed sub-workspaces that the root package.json globs
+      # (packages/feed/packages/*, apps/*, tools/*). feed's `@feed/*` packages only
+      # resolve from a root install — a scoped install in packages/feed searches
+      # feed's own `./*` and fails `Workspace dependency "@feed/a2a" not found`.
+      #
+      # Use the shared setup-bun-workspace action (same as coverage-gate.yml)
+      # rather than a bare `bun install --frozen-lockfile`: it auto-falls-back to
+      # a non-frozen install on canary lockfile drift (`lockfile had changes, but
+      # lockfile is frozen`) and restores the committed lockfile. A bare frozen
+      # install reds on bun-canary's byte-level reserialization of bun.lock.
+      - name: Setup Bun workspace
+        uses: ./.github/actions/setup-bun-workspace
         with:
-          bun-version: canary
+          install-native-deps: "false"
+          install-protoc: "false"
+          setup-python: "false"
 
-      # Install the repo root first so Bun links the root-owned elizaOS packages
-      # and the feed sub-workspaces that the root package.json globs. Then install
-      # the excluded feed root so its own app-level dependencies (drizzle-orm,
-      # Next, etc.) are available to `packages/feed/test:unit`.
-      - name: Install root workspace dependencies
-        run: bun install --frozen-lockfile
-
+      # Then install the excluded feed root (`!packages/feed`) so its own
+      # app-level deps (drizzle-orm, Next, etc.) are available to test:unit.
+      # Non-frozen: feed's own bun.lock is not covered by the action's fallback
+      # and would otherwise red on the same canary reserialization drift.
       - name: Install feed root dependencies
         working-directory: packages/feed
-        run: bun install --frozen-lockfile
+        run: bun install --no-frozen-lockfile
 
       - name: Build @elizaos/core dist
         run: bun run --cwd packages/core build
