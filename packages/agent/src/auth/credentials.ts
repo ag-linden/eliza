@@ -28,6 +28,7 @@ import {
   saveAccount,
 } from "./account-storage.ts";
 import { refreshAnthropicToken } from "./anthropic.ts";
+import { installClaudeCodeStealthFetchInterceptor } from "./claude-code-stealth.ts";
 import { refreshCodexToken } from "./openai-codex.ts";
 import { accountRefreshMutex } from "./refresh-mutex.ts";
 import {
@@ -50,6 +51,8 @@ const DEFAULT_ACCOUNT_ID = "default";
 /** Buffer before expiry to trigger refresh (5 minutes) */
 const REFRESH_BUFFER_MS = 5 * 60 * 1000;
 const invalidClaudeCodeRefreshTokens = new Set<string>();
+/** oauth-sync timer for the stealth route (installed once); see the stealth block. */
+let claudeCodeStealthTokenSyncTimer: ReturnType<typeof setInterval> | null = null;
 
 function recordToStored(record: AccountCredentialRecord): StoredCredentials {
   return {
@@ -642,6 +645,89 @@ export function applySubscriptionCredentialsLocal(
       "[auth] Subscription credential application disabled by ELIZA_DISABLE_SUBSCRIPTION_CREDENTIALS",
     );
     return;
+  }
+
+  // ── Claude Code OAuth stealth (LOCAL-ONLY, operator-authorized) ─────────
+  // When ELIZA_ENABLE_CLAUDE_STEALTH is set, use the Claude Code subscription
+  // OAuth token for the MAIN agent too (not just spawned CLI sub-agents): stash
+  // it in ANTHROPIC_API_KEY and install a fetch interceptor that rewrites
+  // api.anthropic.com calls to the Claude Code shape (Bearer + oauth beta
+  // header + claude-cli user-agent). Must run here — sync, before
+  // resolvePlugins() — so plugin-anthropic sees the key and registers handlers.
+  // This uses a subscription token for direct API calls, which Anthropic's TOS
+  // reserve for the CLI. EXPERIMENTAL / TOS-GRAY: opt-in only via
+  // ELIZA_ENABLE_CLAUDE_STEALTH (default off). The develop-shippable, sanctioned
+  // alternative is plugin-cli-inference (claude-sdk). See
+  // docs/EXPERIMENTAL_UNSAFE_INFERENCE.md before enabling.
+  const stealthEnabled = (() => {
+    const raw = process.env.ELIZA_ENABLE_CLAUDE_STEALTH?.trim().toLowerCase();
+    return raw === "1" || raw === "true" || raw === "yes" || raw === "on";
+  })();
+  // Only when no other planner provider is configured: in opencode/gpt-oss mode
+  // OPENAI_API_KEY (Cerebras) is the chosen planner, and in codex mode
+  // subscriptionProvider=openai-codex selects plugin-codex-cli as the planner.
+  // In either case don't shadow the chosen provider with the claude stealth —
+  // that would mix providers. Stealth applies only to the claude stack.
+  // (The OPENAI_API_KEY guard covers opencode/gpt-oss; codex disables the OpenAI
+  // key too, so it needs the explicit subscriptionProvider guard below.)
+  const selectedSubscriptionProvider =
+    config?.agents?.defaults?.subscriptionProvider;
+  const nonClaudeRuntimeProvider =
+    selectedSubscriptionProvider === "openai-codex";
+  if (
+    stealthEnabled &&
+    !nonClaudeRuntimeProvider &&
+    !process.env.ANTHROPIC_API_KEY &&
+    !process.env.OPENAI_API_KEY
+  ) {
+    const blob = readClaudeCodeOAuthBlob();
+    const fresh =
+      !!blob?.accessToken &&
+      !(typeof blob.expiresAt === "number" && blob.expiresAt <= Date.now());
+    if (blob && fresh) {
+      process.env.ANTHROPIC_API_KEY = blob.accessToken;
+      installClaudeCodeStealthFetchInterceptor();
+      // oauth-sync timer: the Claude Code CLI rotates this OAuth token (~every
+      // 8h) and the rotation invalidates the old access token. The stealth
+      // interceptor reads process.env.ANTHROPIC_API_KEY per request, so re-read
+      // the freshly-rotated token from the credential file in-process and update
+      // the env var — no restart needed. Without this the running agent keeps
+      // its boot token and 401s after the first rotation. (This is the timer the
+      // "no fresh token / let the oauth-sync timer refresh it" warning names.)
+      if (!claudeCodeStealthTokenSyncTimer) {
+        claudeCodeStealthTokenSyncTimer = setInterval(() => {
+          try {
+            const next = readClaudeCodeOAuthBlob();
+            const nextFresh =
+              !!next?.accessToken &&
+              !(
+                typeof next.expiresAt === "number" &&
+                next.expiresAt <= Date.now()
+              );
+            if (
+              next &&
+              nextFresh &&
+              next.accessToken !== process.env.ANTHROPIC_API_KEY
+            ) {
+              process.env.ANTHROPIC_API_KEY = next.accessToken;
+              logger.info(
+                "[auth] stealth oauth-sync: applied rotated Claude Code OAuth token to ANTHROPIC_API_KEY (no restart needed).",
+              );
+            }
+          } catch (err) {
+            logger.warn(`[auth] stealth oauth-sync tick failed (will retry): ${err}`);
+          }
+        }, 60_000);
+        claudeCodeStealthTokenSyncTimer.unref?.();
+      }
+      logger.info(
+        "[auth] ELIZA_ENABLE_CLAUDE_STEALTH=1 — applied Claude Code OAuth token to ANTHROPIC_API_KEY and installed stealth fetch interceptor + oauth-sync timer (local-only override).",
+      );
+    } else {
+      logger.warn(
+        "[auth] ELIZA_ENABLE_CLAUDE_STEALTH=1 but no fresh Claude Code OAuth token available (run 'claude /login' or let the oauth-sync timer refresh it).",
+      );
+    }
   }
 
   // ── Anthropic subscription ──────────────────────────────────────────
