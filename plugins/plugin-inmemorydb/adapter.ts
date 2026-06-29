@@ -581,10 +581,7 @@ export class InMemoryDatabaseAdapter extends DatabaseAdapter<IStorage> {
       }
       if (textContains) {
         const text = (m.content as { text?: unknown } | undefined)?.text;
-        if (
-          typeof text !== "string" ||
-          !text.toLowerCase().includes(textContains)
-        ) {
+        if (typeof text !== "string" || !text.toLowerCase().includes(textContains)) {
           return false;
         }
       }
@@ -598,9 +595,7 @@ export class InMemoryDatabaseAdapter extends DatabaseAdapter<IStorage> {
       if (ta !== tb) return direction === "asc" ? ta - tb : tb - ta;
       const aId = typeof a.id === "string" ? a.id : "";
       const bId = typeof b.id === "string" ? b.id : "";
-      return direction === "asc"
-        ? aId.localeCompare(bId)
-        : bId.localeCompare(aId);
+      return direction === "asc" ? aId.localeCompare(bId) : bId.localeCompare(aId);
     });
 
     const offset = typeof params.offset === "number" ? params.offset : 0;
