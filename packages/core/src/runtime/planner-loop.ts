@@ -115,13 +115,19 @@ const DEFAULT_PLANNER_MAX_TOKENS = 1024;
 // small files succeeded, dice ~1k tokens was a coin-flip, tip-calc ~1.8k always
 // failed.) opencode lets the model use its full output budget; mirror that for
 // coding turns. Overridable via ELIZA_CODING_PLANNER_MAX_TOKENS.
-const CODING_PLANNER_MAX_TOKENS = ((): number => {
+// Read at CALL time, not module-load time: the eliza-code ACP server sets
+// ELIZA_PLANNER_FULL_ACTION_SURFACE at runtime (acp.ts), AFTER @elizaos/core is
+// imported, so a module-level const would capture the unset value and silently
+// disable every coding-mode behaviour in the live agent (caught live: the cap
+// and gate never activated).
+function codingPlannerMaxTokens(): number {
 	const raw = Number(process.env.ELIZA_CODING_PLANNER_MAX_TOKENS);
 	return Number.isFinite(raw) && raw > 0 ? raw : 16384;
-})();
-const PLANNER_FULL_ACTION_SURFACE_ON =
-	process.env.ELIZA_PLANNER_FULL_ACTION_SURFACE?.trim().toLowerCase() === "1" ||
-	process.env.ELIZA_PLANNER_FULL_ACTION_SURFACE?.trim().toLowerCase() === "true";
+}
+function plannerFullActionSurfaceOn(): boolean {
+	const v = process.env.ELIZA_PLANNER_FULL_ACTION_SURFACE?.trim().toLowerCase();
+	return v === "1" || v === "true";
+}
 
 interface RawPlannerOutput {
 	action?: unknown;
@@ -187,7 +193,7 @@ export async function runPlannerLoop(
 	// genuinely blocking question still surfaces after the miss budget.
 	const requireNonTerminalToolCall =
 		(params.requireNonTerminalToolCall === true ||
-			PLANNER_FULL_ACTION_SURFACE_ON) &&
+			plannerFullActionSurfaceOn()) &&
 		hasExposedNonTerminalTool(params.tools);
 
 	// Cumulative gross prompt-token counter, summed across every planner
@@ -1243,8 +1249,8 @@ async function callPlanner(params: {
 			}),
 			modelInputBudget,
 		),
-		maxTokens: PLANNER_FULL_ACTION_SURFACE_ON
-			? CODING_PLANNER_MAX_TOKENS
+		maxTokens: plannerFullActionSurfaceOn()
+			? codingPlannerMaxTokens()
 			: DEFAULT_PLANNER_MAX_TOKENS,
 	};
 	modelParams.providerOptions = {
